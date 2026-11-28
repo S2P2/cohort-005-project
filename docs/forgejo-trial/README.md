@@ -49,6 +49,10 @@ The Actions artifact stores the ticket snapshot, starting commit, image, Pi
 version, requested model, served model when known, and verification outcome.
 The snapshot includes comments from users with repository write access and
 omits factory status comments.
+Checkout and ticket preparation use Forgejo's per-job token. The workflow
+passes an allowlisted environment to the implementer and repository checks
+that excludes the per-job and artifact runtime tokens. The host publisher's
+token stays in its workstation file.
 On success it also stores the Git bundle and PR summary. The workstation
 publisher verifies the bundle against the run and the repository before
 pushing the run's branch. It creates a Forgejo draft and comments on the issue.
@@ -74,6 +78,15 @@ python3 -B scripts/forgejo-trial/measure.py \
 For the VM baseline use `--runner factory-vm` and record whether the guest was
 already running. Use `--image-state absent` when the runner must pull the image.
 Record setup steps and elapsed time separately from the run.
+
+## Guest Oxlint setup
+
+On the trial guest with 3.5 GiB of assigned RAM, the pinned Oxlint binary
+aborted while reserving virtual memory for the repository lint rules. The
+same lint command passed after setting `sudo sysctl -w vm.overcommit_memory=1`
+inside the dedicated guest. Reapply the setting after a guest reboot for
+this configuration. The trial used the same container image and commit
+hooks for the workstation run, the VM retry, and the Magpie run.
 
 ## Publication recovery
 

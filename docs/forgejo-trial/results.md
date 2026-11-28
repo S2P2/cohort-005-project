@@ -41,26 +41,59 @@ load make the cold results unsuitable for comparing runner overhead.
 
 ## Publication recovery
 
-Forgejo Actions run 4 verified a scripted fixture with typecheck and uploaded
-its Git bundle, PR summary, and outcome. The host publisher stopped immediately
-after pushing `agent/issue-1-run-4`. Forgejo showed the branch and zero PRs for
-it. Two subsequent invocations of the publisher reused the same branch and
-left one draft PR (#2) and one final outcome comment on issue #1.
+The host publisher verified the Pi result from Actions run 12, pushed
+`agent/issue-3-12-1` at `6ee26bd34b14c5c0a682359684bc2f2593ca7cbb`, and exited
+with code `75`. Forgejo showed one publication branch and zero PRs for it.
+Two subsequent invocations reused that branch and left one draft PR (#6)
+and one final outcome comment on issue #3. Publication and recovery used
+the workstation publisher's credential after the runner had finished.
 
-[Recovered draft screenshot](recovered-draft.png) ·
-[Ticket outcome screenshot](recovery-ticket.png)
+[Branch before resuming](recovery-branch-only.png) ·
+[Recovered Pi draft](recovery-pi-draft.png) ·
+[Pi ticket outcome](recovery-pi-ticket.png)
+
+An earlier scripted smoke run also recovered to one
+[draft](recovered-draft.png) and one [ticket comment](recovery-ticket.png).
 
 ## Implement cases
 
 The three cases share the starting commit above, the same ticket title and
-body, the image digest above, and Pi 1.7.0. A fresh container in the guest
-could reach the private Magpie model catalog. The direct Z.AI credential is
-needed before the first two model runs. The Magpie run follows both.
+body, the image digest above, and Pi 1.7.0. The fixture asks for a regression
+test ensuring every enabled `allowScripts` entry has a corresponding
+install script in the npm lockfile. A fresh container in the guest reached
+the private Magpie model catalog. The Magpie implement run follows both
+direct cases.
 
-| Case                     | State                         | Served model | Verification and draft |
-| ------------------------ | ----------------------------- | ------------ | ---------------------- |
-| Workstation, direct Z.AI | Waiting for credential        | Unknown      | Pending                |
-| VM, direct Z.AI          | Waiting for workstation case  | Unknown      | Pending                |
-| VM, private Magpie       | Waiting for both direct cases | Unknown      | Pending                |
+| Case                     | Forgejo run                     | Requested model | Served model                              | Verification and draft |
+| ------------------------ | ------------------------------- | --------------- | ----------------------------------------- | ---------------------- |
+| Workstation, direct Z.AI | [12](workstation-implement.png) | `zai/glm-5.4`   | Unknown                                   | Passed, draft #6       |
+| VM, direct Z.AI          | [17](vm-direct-implement.png)   | `zai/glm-5.4`   | Unknown                                   | Passed, draft #7       |
+| VM, private Magpie       | [19](vm-magpie-implement.png)   | `auto/glm-5.4`  | [`z-ai-max/glm-5.4`](vm-magpie-model.png) | Passed, draft #8       |
 
-Publication recovery still needs a repeat with a verified Pi result.
+All three runs uploaded the ticket snapshot, Git bundle, PR summary,
+and outcome. The ticket snapshots have the same SHA-256 digest and the
+published diffs each add the requested coverage in
+`scripts/allow-scripts.test.ts`. The watcher published the
+[direct VM draft](vm-direct-draft.png) and the
+[Magpie draft](vm-magpie-draft.png), then posted the outcomes on the
+[direct VM ticket](vm-direct-ticket.png) and the
+[Magpie ticket](vm-magpie-ticket.png).
+
+The direct runs recorded the same requested model. Their served model
+remains unknown. Magpie identified its selected upstream as
+`z-ai-max/glm-5.4`, so the trial establishes the Magpie route and its
+reported upstream. It leaves the exact served-backend comparison open.
+The Magpie run used a two-hour gateway key restricted to `auto/glm-5.4`.
+
+The [first direct VM attempt](vm-direct-initial-failure.png), run 14, reached
+Pi and ran the fixture tests. Oxlint aborted before the commit could pass
+the existing hook. The same lint command reproduced the allocator panic
+in a fresh container at the unchanged starting commit. It passed after
+setting `vm.overcommit_memory=1` in the dedicated guest. The retry and
+Magpie case use that guest setting with the same image, repository checks,
+and fixture. The typecheck measurements above predate the setting change.
+
+Forgejo displayed a workflow warning on the direct runs because it ignored
+the GitHub-style `permissions` field. The Magpie run used the workflow with
+that field removed. The implementer received only its route credential,
+and the workstation publisher used its separate Forgejo credential.

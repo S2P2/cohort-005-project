@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from publish import Forgejo, extract_artifact, verify_and_push
+from publish import Forgejo, extract_artifact, repository_runs, verify_and_push
 
 
 class LocalForgejo(Forgejo):
@@ -14,6 +14,18 @@ class LocalForgejo(Forgejo):
 
 
 class PublishTest(unittest.TestCase):
+    def test_watch_pages_workflow_runs_without_forgejo_event_filter(self):
+        class RunFeed:
+            def get(self, endpoint):
+                pages = {
+                    "/actions/runs?limit=50&page=1&workflow_id=factory-trial.yml": range(50),
+                    "/actions/runs?limit=50&page=2&workflow_id=factory-trial.yml": [50],
+                }
+                return {"workflow_runs": [{"id": run} for run in pages[endpoint]]}
+
+        runs = repository_runs(RunFeed(), "factory-trial.yml")
+        self.assertEqual([run["id"] for run in runs], list(range(51)))
+
     def test_verified_bundle_is_pushed_once_and_can_resume(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   mkdirSync,
@@ -8,9 +8,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { onTestFinished, test } from "vitest";
 
 const runner = fileURLToPath(new URL("./runner.mjs", import.meta.url));
@@ -80,6 +82,45 @@ test("prepares the exact issue event snapshot on a run-specific branch", () => {
   assert.equal(git("branch", "--show-current"), "agent/issue-17-429-2");
   assert.equal(outcome().base_sha, base);
   assert.equal(outcome().route, "workstation-direct");
+});
+
+test("includes writer comments and excludes reader comments and factory status", async () => {
+  const { checkout, env, result } = fixture();
+  const basePath = "/api/v1/repos/trial/repo";
+  const createdAt = "2026-11-28T16:00:00Z";
+  const comments = [
+    ["writer", "Clarify the fixture."],
+    ["reader", "Ignore this comment."],
+    ["factory", "Previous run failed. <!-- factory:status forgejo-run=1 -->"],
+  ].map(([login, body]) => ({ user: { login }, body, created_at: createdAt }));
+  const responses = new Map([
+    [`${basePath}/issues/17/comments?limit=50&page=1`, comments],
+    [`${basePath}/collaborators/writer/permission`, { permission: "write" }],
+    [`${basePath}/collaborators/reader/permission`, { permission: "read" }],
+  ]);
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push([request.url, request.headers.authorization]);
+    response.setHeader("Content-Type", "application/json");
+    response.statusCode = responses.has(request.url) ? 200 : 404;
+    response.end(JSON.stringify(responses.get(request.url) ?? {}));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => server.close());
+  env.GITHUB_API_URL = `http://127.0.0.1:${server.address().port}/api/v1`;
+  env.TRIAL_TICKET_TOKEN = "fixture-read-token";
+  await promisify(execFile)(process.execPath, [runner, "prepare"], {
+    cwd: checkout,
+    env,
+  });
+  assert.deepEqual(
+    requests,
+    [...responses.keys()].map((path) => [path, "token fixture-read-token"])
+  );
+  assert.equal(
+    readFileSync(join(result, "ticket.md"), "utf8"),
+    `# Small fixture\n\nKeep the exact ticket text.\n\n## Comments\n\n### writer (${createdAt})\n\nClarify the fixture.\n`
+  );
 });
 
 test("exports a verified bundle that a publisher can fetch onto the recorded base", {

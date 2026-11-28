@@ -284,7 +284,7 @@ def publish(forgejo, run, base=None, stop_after_push=False, update_labels=True):
 def repository_runs(forgejo, workflow):
     page = 1
     while True:
-        filters = urlencode({"limit": 50, "page": page, "event": "issues", "workflow_id": workflow})
+        filters = urlencode({"limit": 50, "page": page, "workflow_id": workflow})
         runs = forgejo.get(f"/actions/runs?{filters}")["workflow_runs"]
         yield from runs
         if len(runs) < 50:

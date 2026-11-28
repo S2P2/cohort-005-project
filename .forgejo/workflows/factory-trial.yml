@@ -1,0 +1,94 @@
+name: Factory trial
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to run the typecheck baseline
+        required: true
+        type: choice
+        options:
+          - factory-workstation
+          - factory-vm
+      base_sha:
+        description: Full commit SHA to typecheck
+        required: true
+        type: string
+
+jobs:
+  trial:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'agent:implement'
+    runs-on: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && inputs.runner == 'factory-vm' ||
+         contains(github.event.issue.labels.*.name, 'trial:vm-direct') ||
+         contains(github.event.issue.labels.*.name, 'trial:vm-magpie')) &&
+        'factory-vm' || 'factory-workstation'
+      }}
+    container:
+      image: node:24.22.1-bookworm@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
+    timeout-minutes: 45
+    env:
+      TRIAL_IMAGE: node:24.22.1-bookworm@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
+      TRIAL_RUNNER: >-
+        ${{
+          (github.event_name == 'workflow_dispatch' && inputs.runner == 'factory-vm' ||
+           contains(github.event.issue.labels.*.name, 'trial:vm-direct') ||
+           contains(github.event.issue.labels.*.name, 'trial:vm-magpie')) &&
+          'factory-vm' || 'factory-workstation'
+        }}
+      TRIAL_BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.base_sha || vars.FACTORY_TRIAL_BASE_SHA || github.sha }}
+      TRIAL_RESULT_DIR: /tmp/factory-result
+
+    steps:
+      - name: Record container startup
+        run: |
+          date -u '+TRIAL_JOB_STARTED_AT=%Y-%m-%dT%H:%M:%SZ' | tee -a "$GITHUB_ENV"
+
+      - name: Checkout workflow revision and history
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare baseline and ticket
+        run: |
+          cp .forgejo/runner.mjs /tmp/factory-runner.mjs
+          exec node /tmp/factory-runner.mjs prepare
+
+      - name: Run the Sandcastle implement task
+        if: github.event_name == 'issues'
+        env:
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          FORGEJO_TOKEN: ""
+          GITHUB_TOKEN: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+        run: exec node /tmp/factory-runner.mjs implement
+
+      - name: Verify and bundle the implementation
+        if: github.event_name == 'issues'
+        env:
+          FORGEJO_TOKEN: ""
+          GITHUB_TOKEN: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+        run: exec node /tmp/factory-runner.mjs finish
+
+      - name: Install dependencies and time cold typecheck
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          FORGEJO_TOKEN: ""
+          GITHUB_TOKEN: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+        run: exec node /tmp/factory-runner.mjs typecheck
+
+      - name: Upload trial result
+        if: always() && !cancelled()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: ${{ github.event_name == 'issues' && 'factory-implement' || 'factory-typecheck' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/factory-result/
+          if-no-files-found: error

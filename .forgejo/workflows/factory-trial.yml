@@ -17,6 +17,14 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: factory-trial-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   trial:
     if: >-
@@ -30,10 +38,10 @@ jobs:
         'factory-vm' || 'factory-workstation'
       }}
     container:
-      image: node:24.22.1-bookworm@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
+      image: docker.io/library/node@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
     timeout-minutes: 45
     env:
-      TRIAL_IMAGE: node:24.22.1-bookworm@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
+      TRIAL_IMAGE: docker.io/library/node@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
       TRIAL_RUNNER: >-
         ${{
           (github.event_name == 'workflow_dispatch' && inputs.runner == 'factory-vm' ||
@@ -64,6 +72,8 @@ jobs:
             .sandcastle/agent-workflows/shared/common.ts /tmp/factory-task
 
       - name: Prepare baseline and ticket
+        env:
+          TRIAL_TICKET_TOKEN: ${{ github.event_name == 'issues' && github.token || '' }}
         run: |
           cp .forgejo/runner.mjs /tmp/factory-runner.mjs
           exec node /tmp/factory-runner.mjs prepare

@@ -215,7 +215,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 assert.equal(process.env.ZAI_API_KEY, undefined);
 assert.equal(process.env.MAGPIE_API_KEY, "fixture-scoped-key");
-assert.equal(process.env.MAGPIE_ROUTING_GROUP, "group/trial-zai");
+assert.equal(process.env.MAGPIE_ROUTING_GROUP, "auto/glm-5.4");
 assert.deepEqual(process.argv.slice(2, 4), ["--import", "tsx"]);
 assert.ok(process.argv[4].endsWith("/factory-task/.sandcastle/agent-workflows/implement/implement.ts"));
 const profile = process.env.PI_CODING_AGENT_DIR;
@@ -226,7 +226,7 @@ const { magpie } = JSON.parse(config).providers;
 assert.equal(magpie.baseUrl, "https://gateway.example.invalid/v1");
 assert.equal(magpie.api, "openai-completions");
 assert.equal(magpie.apiKey, "$MAGPIE_API_KEY");
-assert.equal(magpie.models[0].id, "group/trial-zai");
+assert.equal(magpie.models[0].id, "auto/glm-5.4");
 register({ on(name, handle) {
   assert.equal(name, "after_provider_response");
   handle({ status: 200, headers: {} });
@@ -245,7 +245,7 @@ test("runs the Magpie task with a scoped Pi profile and records only gateway evi
   const { checkout, env, run, outcome } = trial;
   env.TRIAL_RUNNER = "factory-vm";
   env.MAGPIE_BASE_URL = "https://gateway.example.invalid/v1";
-  env.MAGPIE_ROUTING_GROUP = "group/trial-zai";
+  env.MAGPIE_ROUTING_GROUP = "auto/glm-5.4";
   env.MAGPIE_API_KEY = ["fixture", "scoped", "key"].join("-");
   env.ZAI_API_KEY = ["fixture", "direct", "key"].join("-");
   assert.equal(run("prepare").status, 0);
@@ -257,7 +257,7 @@ test("runs the Magpie task with a scoped Pi profile and records only gateway evi
     writeFileSync(join(checkout, "fixture-mode"), mode);
     const implemented = run("implement");
     assert.equal(implemented.status, 0, implemented.stderr);
-    assert.equal(outcome().requested_model, "group/trial-zai");
+    assert.equal(outcome().requested_model, "auto/glm-5.4");
     assert.equal(outcome().served_model, servedModel);
     assert.equal(outcome().pi_version, "1.7.0");
     assert.doesNotMatch(implemented.stdout, /fixture-(?:scoped|direct)-key/);

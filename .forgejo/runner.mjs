@@ -68,9 +68,9 @@ function magpieConfig() {
     throw new Error("Set MAGPIE_BASE_URL to the private gateway's /v1 URL.");
   }
   const group = process.env.MAGPIE_ROUTING_GROUP;
-  if (!/^group\/[a-zA-Z0-9._-]+$/.test(group ?? "")) {
+  if (!/^(?:group|auto)\/[a-zA-Z0-9._-]+$/.test(group ?? "")) {
     throw new Error(
-      "Set MAGPIE_ROUTING_GROUP to the gateway's exact group/<id>."
+      "Set MAGPIE_ROUTING_GROUP to the gateway's advertised routing-group model ID."
     );
   }
   const key = process.env.MAGPIE_API_KEY;
@@ -262,23 +262,80 @@ function finishImplementation() {
   });
 }
 
-function runTypecheck() {
+function runTypecheck(clock) {
   stage("install", () => npm("ci"));
   stage("typecheck", () => {
     rmSync("node_modules/.cache/tsbuildinfo", { force: true });
-    outcome.typecheck_started_at = new Date().toISOString();
-    const started = performance.now();
+    outcome.typecheck_started_at = clock.timestamp();
+    const started = clock.monotonic();
     try {
       npm("run", "typecheck");
     } finally {
-      outcome.typecheck_duration_ms = Math.round(performance.now() - started);
-      outcome.typecheck_completed_at = new Date().toISOString();
+      outcome.typecheck_duration_ms = Math.round(clock.monotonic() - started);
+      outcome.typecheck_completed_at = clock.timestamp();
     }
   });
 }
 
-function prepareImplementation() {
-  const selected = (event.issue?.labels ?? [])
+async function trustedComments(number) {
+  const token = process.env.TRIAL_TICKET_TOKEN;
+  if (!token) return "";
+  const repository = process.env.GITHUB_REPOSITORY.split("/")
+    .map(encodeURIComponent)
+    .join("/");
+  const api = `${process.env.GITHUB_API_URL}/repos/${repository}`;
+  const request = (path) =>
+    fetch(`${api}${path}`, {
+      headers: { Authorization: `token ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+  const permissions = new Map();
+  const canWrite = async (login) => {
+    if (permissions.has(login)) return permissions.get(login);
+    const access = await request(
+      `/collaborators/${encodeURIComponent(login)}/permission`
+    );
+    if (!access.ok && access.status !== 404) {
+      throw new Error(
+        `Could not check repository permissions (HTTP ${access.status}).`
+      );
+    }
+    const permission = access.ok ? (await access.json()).permission : null;
+    const writable = ["owner", "admin", "write"].includes(permission);
+    permissions.set(login, writable);
+    return writable;
+  };
+  const trusted = [];
+  for (let page = 1; ; page++) {
+    const response = await request(
+      `/issues/${number}/comments?limit=50&page=${page}`
+    );
+    if (!response.ok)
+      throw new Error(
+        `Could not read issue comments (HTTP ${response.status}).`
+      );
+    const comments = await response.json();
+    for (const { user, body, created_at: createdAt } of comments) {
+      const login = user?.login;
+      if (!login || body.includes("<!-- factory:status")) continue;
+      if (await canWrite(login))
+        trusted.push(`\n### ${login} (${createdAt})\n\n${body}\n`);
+    }
+    if (comments.length < 50) break;
+  }
+  return trusted.length ? `\n## Comments\n${trusted.join("")}` : "";
+}
+
+async function prepareImplementation() {
+  const labels = event.issue?.labels;
+  if (
+    !Array.isArray(labels) ||
+    labels.some((label) => typeof label?.name !== "string")
+  ) {
+    throw new Error("The Forgejo event is missing a valid issue label list.");
+  }
+  const selected = labels
     .map(({ name }) => name)
     .filter((name) => Object.hasOwn(routes, name));
   if (event.label?.name !== "agent:implement" || selected.length !== 1) {
@@ -296,11 +353,14 @@ function prepareImplementation() {
   if (
     !Number.isSafeInteger(number) ||
     number < 1 ||
-    typeof title !== "string"
+    typeof title !== "string" ||
+    (body != null && typeof body !== "string")
   ) {
-    throw new Error("The event is missing an issue number or title.");
+    throw new Error(
+      "The Forgejo event has an invalid issue number, title, or body."
+    );
   }
-  const ticket = `# ${title}\n\n${body ?? ""}\n`;
+  const ticket = `# ${title}\n\n${body ?? ""}\n${await trustedComments(number)}`;
   writeFileSync(join(resultDir, "ticket.md"), ticket);
   writeFileSync(join(outputDir, "ticket.md"), ticket);
 
@@ -320,12 +380,12 @@ function prepareImplementation() {
   );
 }
 
-function prepare() {
+async function prepare() {
   if (!/^[a-f0-9]{40}$/.test(outcome.base_sha)) {
     throw new Error("The trial base must be a full commit SHA.");
   }
   if (implement) {
-    prepareImplementation();
+    await prepareImplementation();
     return;
   }
   if (
@@ -366,11 +426,15 @@ const outcome =
     : JSON.parse(readFileSync(outcomePath, "utf8"));
 
 try {
-  if (command === "prepare") prepare();
+  if (command === "prepare") await prepare();
   else if (command === "implement") runImplementer();
   else if (command === "finish" || command === "typecheck") {
     if (command === "finish") finishImplementation();
-    else runTypecheck();
+    else
+      runTypecheck({
+        timestamp: () => new Date().toISOString(),
+        monotonic: () => performance.now(),
+      });
     outcome.status = "success";
     outcome.stage = "complete";
     outcome.completed_at = new Date().toISOString();

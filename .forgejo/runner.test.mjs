@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,6 +158,110 @@ test("prepares the VM direct case and rejects multiple case labels", () => {
   const ambiguous = fixture(["trial:vm-direct", "trial:vm-magpie"]);
   assert.equal(ambiguous.run("prepare").status, 1);
   assert.match(ambiguous.outcome().error, /exactly one trial case label/);
+});
+
+test("prepares the VM Magpie case on the shared base with no model evidence yet", () => {
+  const { base, env, git, run, outcome } = fixture(["trial:vm-magpie"]);
+  env.TRIAL_RUNNER = "factory-vm";
+  const prepared = run("prepare");
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.equal(git("rev-parse", "HEAD"), base);
+  assert.equal(outcome().route, "vm-magpie");
+  assert.equal(outcome().requested_model, null);
+  assert.equal(outcome().served_model, null);
+});
+
+function stubImplementer({ root, checkout, env, git }) {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  env.PATH = `${bin}:${env.PATH}`;
+  git("config", "core.hooksPath", ".husky/_");
+  const taskDir = join(root, "factory-task");
+  mkdirSync(join(taskDir, ".forgejo"), { recursive: true });
+  copyFileSync(
+    new URL("./magpie-evidence.js", import.meta.url),
+    join(taskDir, ".forgejo", "magpie-evidence.js")
+  );
+  writeFileSync(join(checkout, "package.json"), "{}");
+  mkdirSync(join(checkout, "node_modules"));
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh
+if [ "$1" = install ]; then
+  [ "$5" = "@earendil-works/pi-coding-agent@1.7.0" ] || exit 1
+  mkdir -p "$4/bin"
+  printf '#!/bin/sh\\necho 1.7.0\\n' > "$4/bin/pi"
+  chmod +x "$4/bin/pi"
+fi
+`,
+    { mode: 0o700 }
+  );
+  writeFileSync(
+    join(bin, "node"),
+    `#!/bin/sh
+exec '${process.execPath}' '${join(root, "fake-task.mjs")}' "$@"
+`,
+    { mode: 0o700 }
+  );
+  writeFakeTask(root);
+}
+
+function writeFakeTask(root) {
+  writeFileSync(
+    join(root, "fake-task.mjs"),
+    `import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+assert.equal(process.env.ZAI_API_KEY, undefined);
+assert.equal(process.env.MAGPIE_API_KEY, "fixture-scoped-key");
+assert.equal(process.env.MAGPIE_ROUTING_GROUP, "group/trial-zai");
+assert.deepEqual(process.argv.slice(2, 4), ["--import", "tsx"]);
+assert.ok(process.argv[4].endsWith("/factory-task/.sandcastle/agent-workflows/implement/implement.ts"));
+const profile = process.env.PI_CODING_AGENT_DIR;
+const { default: register } = await import(pathToFileURL(join(profile, "extensions", "magpie-evidence.js")));
+const config = readFileSync(join(profile, "models.json"), "utf8");
+assert.ok(!config.includes(process.env.MAGPIE_API_KEY));
+const { magpie } = JSON.parse(config).providers;
+assert.equal(magpie.baseUrl, "https://gateway.example.invalid/v1");
+assert.equal(magpie.api, "openai-completions");
+assert.equal(magpie.apiKey, "$MAGPIE_API_KEY");
+assert.equal(magpie.models[0].id, "group/trial-zai");
+register({ on(name, handle) {
+  assert.equal(name, "after_provider_response");
+  handle({ status: 200, headers: {} });
+  handle({ status: 503, headers: { "x-magpie-model": "zai/error-model" } });
+  const mode = readFileSync("fixture-mode", "utf8");
+  if (mode === "reported") {
+    handle({ status: 200, headers: { "x-magpie-model": "z-ai-max/glm-5.4" } });
+  }
+}});
+`
+  );
+}
+
+test("runs the Magpie task with a scoped Pi profile and records only gateway evidence", () => {
+  const trial = fixture(["trial:vm-magpie"]);
+  const { checkout, env, run, outcome } = trial;
+  env.TRIAL_RUNNER = "factory-vm";
+  env.MAGPIE_BASE_URL = "https://gateway.example.invalid/v1";
+  env.MAGPIE_ROUTING_GROUP = "group/trial-zai";
+  env.MAGPIE_API_KEY = ["fixture", "scoped", "key"].join("-");
+  env.ZAI_API_KEY = ["fixture", "direct", "key"].join("-");
+  assert.equal(run("prepare").status, 0);
+  stubImplementer(trial);
+  for (const [mode, servedModel] of [
+    ["reported", "z-ai-max/glm-5.4"],
+    ["unknown", null],
+  ]) {
+    writeFileSync(join(checkout, "fixture-mode"), mode);
+    const implemented = run("implement");
+    assert.equal(implemented.status, 0, implemented.stderr);
+    assert.equal(outcome().requested_model, "group/trial-zai");
+    assert.equal(outcome().served_model, servedModel);
+    assert.equal(outcome().pi_version, "1.7.0");
+    assert.doesNotMatch(implemented.stdout, /fixture-(?:scoped|direct)-key/);
+  }
 });
 
 test("typechecks the dispatched commit after clearing the TypeScript cache", () => {

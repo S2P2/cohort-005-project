@@ -4,12 +4,14 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
@@ -31,6 +33,7 @@ const shellEnv = {
   CI: "true",
 };
 const piVersion = "1.7.0";
+const implementTask = ".sandcastle/agent-workflows/implement/implement.ts";
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", env: shellEnv }).trim();
@@ -51,9 +54,104 @@ function npm(...args) {
   execFileSync("npm", args, { stdio: "inherit", env: shellEnv });
 }
 
+function magpieConfig() {
+  const baseUrl = URL.parse(process.env.MAGPIE_BASE_URL ?? "");
+  if (
+    !baseUrl ||
+    !["https:", "http:"].includes(baseUrl.protocol) ||
+    baseUrl.username ||
+    baseUrl.password ||
+    baseUrl.search ||
+    baseUrl.hash ||
+    !baseUrl.pathname.replace(/\/$/, "").endsWith("/v1")
+  ) {
+    throw new Error("Set MAGPIE_BASE_URL to the private gateway's /v1 URL.");
+  }
+  const group = process.env.MAGPIE_ROUTING_GROUP;
+  if (!/^group\/[a-zA-Z0-9._-]+$/.test(group ?? "")) {
+    throw new Error(
+      "Set MAGPIE_ROUTING_GROUP to the gateway's exact group/<id>."
+    );
+  }
+  const key = process.env.MAGPIE_API_KEY;
+  if (!key?.trim())
+    throw new Error("Configure the MAGPIE_API_KEY Actions secret.");
+  return { baseUrl: baseUrl.href.replace(/\/$/, ""), group, key };
+}
+
+function writeMagpieProfile(profile, taskDir, { baseUrl, group }) {
+  const extensions = join(profile, "extensions");
+  mkdirSync(extensions);
+  copyFileSync(
+    join(taskDir, ".forgejo/magpie-evidence.js"),
+    join(extensions, "magpie-evidence.js")
+  );
+  writeFileSync(
+    join(profile, "models.json"),
+    JSON.stringify({
+      providers: {
+        magpie: {
+          baseUrl,
+          api: "openai-completions",
+          apiKey: "$MAGPIE_API_KEY",
+          compat: { sendSessionAffinityHeaders: true },
+          models: [
+            {
+              id: group,
+              name: "Magpie GLM-5.4",
+              contextWindow: 1_000_000,
+              maxTokens: 131_072,
+              input: ["text", "image"],
+              reasoning: true,
+              thinkingLevelMap: {
+                high: "high",
+                low: "low",
+                max: "max",
+                medium: null,
+                minimal: null,
+                off: null,
+                xhigh: null,
+              },
+            },
+          ],
+        },
+      },
+    })
+  );
+}
+
+function runMagpieTask(magpie) {
+  const taskDir = join(outputDir, "factory-task");
+  const dependencies = join(taskDir, "node_modules");
+  if (!existsSync(dependencies))
+    symlinkSync(resolve("node_modules"), dependencies);
+  writeFileSync(join(taskDir, "package.json"), '{"type":"module"}\n');
+  const profile = mkdtempSync(join(outputDir, "factory-pi-profile-"));
+  const evidence = join(profile, "served-model");
+  try {
+    writeMagpieProfile(profile, taskDir, magpie);
+    execFileSync("node", ["--import", "tsx", join(taskDir, implementTask)], {
+      stdio: "inherit",
+      env: {
+        ...shellEnv,
+        MAGPIE_API_KEY: magpie.key,
+        MAGPIE_ROUTING_GROUP: magpie.group,
+        PI_CODING_AGENT_DIR: profile,
+      },
+    });
+  } finally {
+    outcome.served_model = existsSync(evidence)
+      ? readFileSync(evidence, "utf8")
+      : null;
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 function runImplementer() {
-  const key = process.env.ZAI_API_KEY;
-  if (!key) throw new Error("Configure the ZAI_API_KEY Actions secret.");
+  const magpie = outcome.route === "vm-magpie" ? magpieConfig() : null;
+  const key = magpie ? undefined : process.env.ZAI_API_KEY;
+  if (magpie) outcome.requested_model = magpie.group;
+  else if (!key) throw new Error("Configure the ZAI_API_KEY Actions secret.");
   stage("install", () => npm("ci"));
   stage("seed", () => {
     npm("run", "db:migrate");
@@ -78,11 +176,11 @@ function runImplementer() {
     }).trim();
   });
   stage("implement", () => {
-    execFileSync(
-      "node",
-      ["--import", "tsx", ".sandcastle/agent-workflows/implement/implement.ts"],
-      { stdio: "inherit", env: { ...shellEnv, ZAI_API_KEY: key } }
-    );
+    if (magpie) return runMagpieTask(magpie);
+    execFileSync("node", ["--import", "tsx", implementTask], {
+      stdio: "inherit",
+      env: { ...shellEnv, ZAI_API_KEY: key },
+    });
   });
 }
 
@@ -205,11 +303,8 @@ function prepareImplementation() {
   const ticket = `# ${title}\n\n${body ?? ""}\n`;
   writeFileSync(join(resultDir, "ticket.md"), ticket);
   writeFileSync(join(outputDir, "ticket.md"), ticket);
-  if (route === "vm-magpie") {
-    throw new Error("The Magpie route requires the VM gateway follow-up.");
-  }
 
-  outcome.requested_model = "zai/glm-5.4";
+  if (route !== "vm-magpie") outcome.requested_model = "zai/glm-5.4";
   if (
     ![outcome.run_id, outcome.run_attempt].every((id) => /^[1-9]\d*$/.test(id))
   ) {

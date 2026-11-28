@@ -55,15 +55,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Stage the Magpie task launcher before switching to the trial base
+        if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'trial:vm-magpie')
+        run: |
+          mkdir -p /tmp/factory-task
+          cp --parents .forgejo/magpie-evidence.js \
+            .sandcastle/agent-workflows/implement/implement.ts \
+            .sandcastle/agent-workflows/shared/common.ts /tmp/factory-task
+
       - name: Prepare baseline and ticket
         run: |
           cp .forgejo/runner.mjs /tmp/factory-runner.mjs
           exec node /tmp/factory-runner.mjs prepare
 
-      - name: Run the Sandcastle implement task
-        if: github.event_name == 'issues'
+      - name: Run the Sandcastle implement task through Z.AI
+        if: github.event_name == 'issues' && !contains(github.event.issue.labels.*.name, 'trial:vm-magpie')
         env:
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          FORGEJO_TOKEN: ""
+          GITHUB_TOKEN: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+        run: exec node /tmp/factory-runner.mjs implement
+
+      - name: Run the Sandcastle implement task through private Magpie
+        if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'trial:vm-magpie')
+        env:
+          MAGPIE_BASE_URL: ${{ vars.MAGPIE_BASE_URL }}
+          MAGPIE_ROUTING_GROUP: ${{ vars.MAGPIE_ROUTING_GROUP }}
+          MAGPIE_API_KEY: ${{ secrets.MAGPIE_API_KEY }}
           FORGEJO_TOKEN: ""
           GITHUB_TOKEN: ""
           ACTIONS_RUNTIME_TOKEN: ""
